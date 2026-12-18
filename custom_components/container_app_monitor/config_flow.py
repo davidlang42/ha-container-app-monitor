@@ -1,43 +1,35 @@
 """Config flow for Container App Monitor."""
 from __future__ import annotations
 
-import os
 import logging
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResult
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN
+from .supervisor_api import async_supervisor_get_json, has_supervisor_socket
 
 _LOGGER = logging.getLogger(__name__)
 
 async def async_get_container_apps(hass: HomeAssistant) -> dict[str, str]:
     """Fetch dictionary of installed container apps (Slug -> Friendly Name) from Supervisor REST API."""
-    url = "http://supervisor/addons"
-    token = os.environ.get("SUPERVISOR_TOKEN")
-    
-    if not token:
-        _LOGGER.warning("SUPERVISOR_TOKEN not found. Running outside HAOS? Returning mock defaults.")
+    if not has_supervisor_socket():
+        _LOGGER.warning("SUPERVISOR_SOCKET not found. Running outside HAOS? Returning mock defaults.")
         return {"homeassistant": "Home Assistant", "core_ssh": "SSH & Web Terminal", "core_file_editor": "File editor"}
-
-    headers = {"Authorization": f"Bearer {token}"}
-    session = async_get_clientsession(hass)
 
     apps = {}
     try:
-        async with session.get(url, headers=headers, timeout=10) as response:
-            if response.status == 200:
-                data = await response.json()
-                addons = data.get("data", {}).get("addons", [])
-                for addon in addons:
-                    slug = addon.get("slug")
-                    name = addon.get("name", slug)
-                    if slug:
-                        apps[slug] = name
-                return apps
-            _LOGGER.error("Failed to fetch apps from Supervisor API, status: %s", response.status)
+        status, data = await async_supervisor_get_json("/addons", timeout=10)
+        if status == 200:
+            addons = data.get("data", {}).get("addons", [])
+            for addon in addons:
+                slug = addon.get("slug")
+                name = addon.get("name", slug)
+                if slug:
+                    apps[slug] = name
+            return apps
+        _LOGGER.error("Failed to fetch apps from Supervisor API, status: %s", status)
     except Exception as err:
         _LOGGER.error("Error connecting to Supervisor API for app discovery: %s", err)
 

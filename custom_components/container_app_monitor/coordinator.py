@@ -1,17 +1,16 @@
 """Background monitor worker for Container App Monitor."""
 from __future__ import annotations
 
-import os
 from datetime import timedelta
 import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_interval
 
 from .const import DEFAULT_SCAN_INTERVAL, DOMAIN
 from .repairs import async_create_container_issue, async_remove_container_issue
+from .supervisor_api import async_supervisor_get_json, has_supervisor_socket
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,22 +65,18 @@ class ContainerAppMonitorWorker:
 
     async def _get_container_info(self, app_name: str) -> tuple[bool, str]:
         """Query Supervisor API to check running state and friendly name of container add-on."""
-        token = os.environ.get("SUPERVISOR_TOKEN")
-        if not token:
+        if not has_supervisor_socket():
             return True, app_name
 
-        url = f"http://supervisor/addons/{app_name}/info"
-        headers = {"Authorization": f"Bearer {token}"}
-        session = async_get_clientsession(self.hass)
-
         try:
-            async with session.get(url, headers=headers, timeout=10) as response:
-                if response.status == 200:
-                    res_data = await response.json()
-                    data = res_data.get("data", {})
-                    state = data.get("state")
-                    friendly_name = data.get("name", app_name)
-                    return (state == "started"), friendly_name
+            status, res_data = await async_supervisor_get_json(
+                f"/addons/{app_name}/info", timeout=10
+            )
+            if status == 200:
+                data = res_data.get("data", {})
+                state = data.get("state")
+                friendly_name = data.get("name", app_name)
+                return (state == "started"), friendly_name
         except Exception as err:
             _LOGGER.error("Failed to check container state for %s: %s", app_name, err)
 

@@ -1,15 +1,19 @@
 """Repair flows and issue registry manager for Container App Monitor."""
 from __future__ import annotations
 
-import os
 import logging
 import voluptuous as vol
 from homeassistant.components.repairs import RepairsFlow, RepairsFlowResult
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN
+from .supervisor_api import (
+    async_supervisor_get_json,
+    async_supervisor_get_text,
+    async_supervisor_post,
+    has_supervisor_socket,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,58 +80,48 @@ class ContainerRepairFlow(RepairsFlow):
 
     async def _execute_remediation(self, app_name: str, expected_state: str) -> None:
         """Trigger container start or stop via Supervisor REST endpoint."""
-        token = os.environ.get("SUPERVISOR_TOKEN")
-        if not token or app_name == "unknown":
-            _LOGGER.warning("Cannot execute remediation: Invalid token or app_name.")
+        if not has_supervisor_socket() or app_name == "unknown":
+            _LOGGER.warning("Cannot execute remediation: Invalid socket or app_name.")
             return
 
         action = "start" if expected_state == "running" else "stop"
-        url = f"http://supervisor/addons/{app_name}/{action}"
-        headers = {"Authorization": f"Bearer {token}"}
-        session = async_get_clientsession(self.hass)
 
         try:
-            async with session.post(url, headers=headers, timeout=30) as response:
-                if response.status != 200:
-                    text = await response.text()
-                    _LOGGER.error("Failed to %s container %s: %s", action, app_name, text)
+            status, text = await async_supervisor_post(
+                f"/addons/{app_name}/{action}", timeout=30
+            )
+            if status != 200:
+                _LOGGER.error("Failed to %s container %s: %s", action, app_name, text)
         except Exception as err:
             _LOGGER.error("Exception occurred during container %s remediation: %s", action, err)
 
     async def _get_friendly_name(self, app_name: str) -> str:
         """Look up add-on friendly name from Supervisor API."""
-        token = os.environ.get("SUPERVISOR_TOKEN")
-        if not token:
+        if not has_supervisor_socket():
             return app_name
 
-        url = f"http://supervisor/addons/{app_name}/info"
-        headers = {"Authorization": f"Bearer {token}"}
-        session = async_get_clientsession(self.hass)
-
         try:
-            async with session.get(url, headers=headers, timeout=10) as response:
-                if response.status == 200:
-                    res_data = await response.json()
-                    return res_data.get("data", {}).get("name", app_name)
+            status, res_data = await async_supervisor_get_json(
+                f"/addons/{app_name}/info", timeout=10
+            )
+            if status == 200:
+                return res_data.get("data", {}).get("name", app_name)
         except Exception:
             pass
         return app_name
 
     async def _get_app_logs(self, app_name: str) -> str:
         """Retrieve recent stdout log lines from the container app via Supervisor logs API."""
-        token = os.environ.get("SUPERVISOR_TOKEN")
-        if not token:
-            return "No supervisor token found for log retrieval."
-
-        url = f"http://supervisor/addons/{app_name}/logs/latest?lines=50"
-        headers = {"Authorization": f"Bearer {token}"}
-        session = async_get_clientsession(self.hass)
+        if not has_supervisor_socket():
+            return "No supervisor socket found for log retrieval."
 
         try:
-            async with session.get(url, headers=headers, timeout=10) as response:
-                if response.status == 200:
-                    return await response.text()
-                return f"Unable to fetch logs (HTTP status {response.status})"
+            status, text = await async_supervisor_get_text(
+                f"/addons/{app_name}/logs/latest?lines=50", timeout=10
+            )
+            if status == 200:
+                return text
+            return f"Unable to fetch logs (HTTP status {status})"
         except Exception as err:
             _LOGGER.error("Exception fetching container logs for %s: %s", app_name, err)
             return f"Error loading logs: {err}"

@@ -28,7 +28,7 @@ class ContainerRepairFlow(RepairsFlow):
 
     def __init__(self, issue_id: str, data: dict[str, str] | None) -> None:
         """Initialize repair flow parameters."""
-        self.issue_id = issue_id
+        super().__init__()
         self.data = data or {}
 
     def _get_entry_info(self) -> tuple[str, str]:
